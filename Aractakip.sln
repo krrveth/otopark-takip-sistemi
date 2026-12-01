@@ -2,7 +2,7 @@
 # Visual Studio Version 17
 VisualStudioVersion = 17.14.37012.4
 MinimumVisualStudioVersion = 10.0.40219.1
-Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Otopark Takip Sistemi", "Aractakip.csproj", "{6C5EA716-A8E6-401E-95BD-92B18767BF96}"
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Aractakip", "Aractakip.csproj", "{6C5EA716-A8E6-401E-95BD-92B18767BF96}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
