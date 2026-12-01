@@ -1,4 +1,4 @@
-ï»¿using System;
+using System;
 using System.IO;
 using System.Windows.Forms;
 
@@ -15,9 +15,9 @@ internal static class Program
         {
             AppErrorLog.Write(e.Exception);
             MessageBox.Show(
-                "Beklenmeyen bir uygulama hatasï¿½ oluï¿½tu. Hata kaydedildi.\n\n" + e.Exception.Message +
-                "\n\nAyrï¿½ntï¿½ dosyasï¿½: " + AppErrorLog.LogFilePath,
-                "Uygulama Hatasï¿½", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                "Beklenmeyen bir uygulama hatasý oluþtu. Hata kaydedildi.\n\n" + e.Exception.Message +
+                "\n\nAyrýntý dosyasý: " + AppErrorLog.LogFilePath,
+                "Uygulama Hatasý", MessageBoxButtons.OK, MessageBoxIcon.Error);
         };
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
         {
@@ -36,7 +36,7 @@ internal static class AppErrorLog
         {
             string folder = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "AracTakip", "Logs");
+                "OtoparkTakipSistemi", "Logs");
             return Path.Combine(folder, "application.log");
         }
     }
@@ -54,7 +54,7 @@ internal static class AppErrorLog
         }
         catch
         {
-            // Log yazï¿½lamamasï¿½ asï¿½l hata akï¿½ï¿½ï¿½nï¿½ bozmamalï¿½dï¿½r.
+            // Log yazýlamamasý asýl hata akýþýný bozmamalýdýr.
         }
     }
 }

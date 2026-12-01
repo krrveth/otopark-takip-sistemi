@@ -1,7 +1,7 @@
 ﻿//------------------------------------------------------------------------------
 // Form1.UI.cs
 // Runtime'da açılan rapor, geçmiş ve ayarlar sayfalarının yardımcı arayüzleri.
-// Ana otopark takip ekranı Form1.Designer.cs içinde standart WinForms Designer
+// Ana araç takip ekranı Form1.Designer.cs içinde standart WinForms Designer
 // kontrolleri olarak tanımlanmıştır.
 //------------------------------------------------------------------------------
 using System;
@@ -27,6 +27,7 @@ public partial class Form1
 
         _mainTabs.SelectedTab = _dashboardTab;
     }
+
 
     private Panel CreateCardPanel() => new()
     {
@@ -397,7 +398,6 @@ WHERE (substr(EntryTime,1,10) >= $from AND substr(EntryTime,1,10) < $to)
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, BackColor = Color.White, Padding = new Padding(12) };
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-
         var toolbar = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1 };
         toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 105));
         toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -405,92 +405,27 @@ WHERE (substr(EntryTime,1,10) >= $from AND substr(EntryTime,1,10) < $to)
         toolbar.Controls.Add(new Label { Text = "Plaka ara", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Font = new Font("Segoe UI", 10F, FontStyle.Bold) }, 0, 0);
         var search = CreateTextBox("Örnek: 03 ABC 123");
         toolbar.Controls.Add(search, 1, 0);
-        var find = CreateSmallButton("Plakayı Getir");
+        var find = CreateSmallButton("Geçmişi Getir");
         toolbar.Controls.Add(find, 2, 0);
         layout.Controls.Add(toolbar, 0, 0);
+        var grid = CreateReportGrid();
+        layout.Controls.Add(grid, 0, 1);
 
-        var content = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = Color.White, Padding = new Padding(0, 8, 0, 0) };
-        content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 56));
-        content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 44));
-        content.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        layout.Controls.Add(content, 0, 1);
-
-        var historyPanel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = new Padding(0, 0, 8, 0) };
-        historyPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
-        historyPanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        historyPanel.Controls.Add(SectionHeading("Ziyaret Geçmişi"), 0, 0);
-        var historyGrid = CreateReportGrid();
-        historyPanel.Controls.Add(historyGrid, 0, 1);
-        content.Controls.Add(historyPanel, 0, 0);
-
-        var notesPanel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Margin = new Padding(8, 0, 0, 0) };
-        notesPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
-        notesPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 102));
-        notesPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
-        notesPanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        notesPanel.Controls.Add(SectionHeading("Vukuat Notları"), 0, 0);
-
-        var noteEntry = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Padding = new Padding(0, 0, 0, 8) };
-        noteEntry.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        noteEntry.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 145));
-        noteEntry.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        var noteText = new TextBox
-        {
-            Dock = DockStyle.Fill,
-            Multiline = true,
-            MaxLength = 500,
-            ScrollBars = ScrollBars.Vertical,
-            Font = new Font("Segoe UI", 9.5F),
-            PlaceholderText = "Örn. Ücret ödemeden ayrıldı"
-        };
-        noteEntry.Controls.Add(noteText, 0, 0);
-        var noteActions = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Margin = new Padding(8, 0, 0, 0) };
-        noteActions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        noteActions.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
-        noteActions.RowStyles.Add(new RowStyle(SizeType.Absolute, 6));
-        noteActions.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        var addNote = CreateActionButton("＋ Not Ekle", _blue, Color.White);
-        addNote.Font = new Font("Segoe UI", 9F, FontStyle.Bold);
-        addNote.Margin = Padding.Empty;
-        noteActions.Controls.Add(addNote, 0, 0);
-        var deleteNoteButton = CreateSmallButton("Notu Sil");
-        deleteNoteButton.ForeColor = _red;
-        noteActions.Controls.Add(deleteNoteButton, 0, 2);
-        noteEntry.Controls.Add(noteActions, 1, 0);
-        notesPanel.Controls.Add(noteEntry, 0, 1);
-
-        notesPanel.Controls.Add(new Label
-        {
-            Text = "Aynı plakaya birden fazla not ekleyebilirsiniz.",
-            Dock = DockStyle.Fill,
-            ForeColor = Color.FromArgb(105, 113, 128),
-            Font = new Font("Segoe UI", 8.5F),
-            TextAlign = ContentAlignment.MiddleLeft
-        }, 0, 2);
-        var notesGrid = CreateReportGrid();
-        notesGrid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.AllCells;
-        notesGrid.DefaultCellStyle.WrapMode = DataGridViewTriState.True;
-        notesGrid.RowsDefaultCellStyle.WrapMode = DataGridViewTriState.True;
-        notesPanel.Controls.Add(notesGrid, 0, 3);
-        content.Controls.Add(notesPanel, 1, 0);
-
-        void LoadPlateData()
+        void SearchHistory()
         {
             string plate = NormalizePlate(search.Text);
             if (string.IsNullOrWhiteSpace(plate))
             {
-                historyGrid.DataSource = null;
-                notesGrid.DataSource = null;
+                grid.DataSource = null;
+                MessageBox.Show("Geçmişi görüntülemek için plaka girin.", "Plaka Geçmişi", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
-
             try
             {
+                var table = new DataTable();
                 using var connection = OpenDatabase();
-                var history = new DataTable();
-                using (var command = connection.CreateCommand())
-                {
-                    command.CommandText = @"
+                using var command = connection.CreateCommand();
+                command.CommandText = @"
 SELECT Plate AS [Plaka], EntryTime AS [Giriş Tarihi], ExitTime AS [Çıkış Tarihi],
        CASE WHEN ExitTime IS NULL THEN 'İçeride' ELSE 'Çıkış Yapıldı' END AS [Ziyaret Durumu],
        ROUND(COALESCE(Fee,0),2) AS [Ücret (TL)],
@@ -499,139 +434,22 @@ FROM Visits
 WHERE REPLACE(REPLACE(UPPER(TRIM(Plate)), ' ', ''), '-', '') =
       REPLACE(REPLACE(UPPER($plate), ' ', ''), '-', '')
 ORDER BY EntryTime DESC;";
-                    command.Parameters.AddWithValue("$plate", plate);
-                    using var reader = command.ExecuteReader();
-                    history.Load(reader);
-                }
-                FormatReportDateColumns(history, "Giriş Tarihi", "Çıkış Tarihi");
-                BindTextTable(historyGrid, history);
-
-                var notes = new DataTable();
-                using (var command = connection.CreateCommand())
-                {
-                    command.CommandText = @"
-SELECT Id, CreatedAt AS [Not Tarihi], Note AS [Vukuat Notu]
-FROM PlateNotes
-WHERE REPLACE(REPLACE(UPPER(TRIM(Plate)), ' ', ''), '-', '') =
-      REPLACE(REPLACE(UPPER($plate), ' ', ''), '-', '')
-ORDER BY CreatedAt DESC, Id DESC;";
-                    command.Parameters.AddWithValue("$plate", plate);
-                    using var reader = command.ExecuteReader();
-                    notes.Load(reader);
-                }
-                FormatReportDateColumns(notes, "Not Tarihi");
-                BindTextTable(notesGrid, notes);
-                if (notesGrid.Columns.Contains("Id"))
-                    notesGrid.Columns["Id"].Visible = false;
-                if (notesGrid.Columns.Contains("Not Tarihi"))
-                    notesGrid.Columns["Not Tarihi"].FillWeight = 28;
-                if (notesGrid.Columns.Contains("Vukuat Notu"))
-                    notesGrid.Columns["Vukuat Notu"].FillWeight = 72;
-                notesGrid.ClearSelection();
+                command.Parameters.AddWithValue("$plate", plate);
+                using var reader = command.ExecuteReader();
+                table.Load(reader);
+                FormatReportDateColumns(table, "Giriş Tarihi", "Çıkış Tarihi");
+                BindTextTable(grid, table);
             }
             catch (Exception ex)
             {
                 AppErrorLog.Write(ex);
-                historyGrid.DataSource = null;
-                notesGrid.DataSource = null;
-                MessageBox.Show("Plaka bilgileri sorgulanamadı:\n" + ex.Message,
+                grid.DataSource = null;
+                MessageBox.Show("Plaka geçmişi sorgulanamadı:\n" + ex.Message,
                     "Plaka Geçmişi Hatası", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
-
-        void AddPlateNote()
-        {
-            string plate = NormalizePlate(search.Text);
-            string note = noteText.Text.Trim();
-            if (string.IsNullOrWhiteSpace(plate))
-            {
-                MessageBox.Show("Not eklemek için önce plaka girin.", "Vukuat Notu", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                search.Focus();
-                return;
-            }
-            if (string.IsNullOrWhiteSpace(note))
-            {
-                MessageBox.Show("Eklenecek notu yazın.", "Vukuat Notu", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                noteText.Focus();
-                return;
-            }
-
-            try
-            {
-                SavePlateNote(plate, note);
-
-                search.Text = plate;
-                noteText.Clear();
-                LoadPlateData();
-                RefreshDashboard();
-                noteText.Focus();
-            }
-            catch (Exception ex)
-            {
-                AppErrorLog.Write(ex);
-                MessageBox.Show("Vukuat notu kaydedilemedi:\n" + ex.Message,
-                    "Not Kaydetme Hatası", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
-        }
-
-        void DeleteSelectedPlateNote()
-        {
-            if (notesGrid.SelectedRows.Count != 1 || !notesGrid.Columns.Contains("Id"))
-            {
-                MessageBox.Show(this, "Silmek için önce vukuat listesinden bir not seçin.",
-                    "Vukuat Notu", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-
-            string plate = NormalizePlate(search.Text);
-            DataGridViewRow selectedRow = notesGrid.SelectedRows[0];
-            long noteId = Convert.ToInt64(selectedRow.Cells["Id"].Value, CultureInfo.InvariantCulture);
-            string note = Convert.ToString(selectedRow.Cells["Vukuat Notu"].Value, CultureInfo.CurrentCulture) ?? string.Empty;
-            if (MessageBox.Show(this, $"{plate} plakası için seçili vukuat notu silinsin mi?\n\n{note}",
-                    "Vukuat Notunu Sil", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
-                return;
-
-            try
-            {
-                using var connection = OpenDatabase();
-                using var transaction = connection.BeginTransaction();
-                using var command = connection.CreateCommand();
-                command.Transaction = transaction;
-                command.CommandText = @"
-DELETE FROM PlateNotes
-WHERE Id=$id
-  AND REPLACE(REPLACE(UPPER(TRIM(Plate)), ' ', ''), '-', '') =
-      REPLACE(REPLACE(UPPER($plate), ' ', ''), '-', '');";
-                command.Parameters.AddWithValue("$id", noteId);
-                command.Parameters.AddWithValue("$plate", plate);
-                if (command.ExecuteNonQuery() != 1)
-                    throw new InvalidOperationException("Seçilen vukuat notu bulunamadı. Plakayı yeniden aratıp tekrar deneyin.");
-
-                WriteAudit(connection, transaction, "Plaka Vukuat Notu Silindi", $"{plate} | {note}");
-                transaction.Commit();
-                LoadPlateData();
-                RefreshDashboard();
-            }
-            catch (Exception ex)
-            {
-                AppErrorLog.Write(ex);
-                MessageBox.Show(this, "Vukuat notu silinemedi:\n" + ex.Message,
-                    "Not Silme Hatası", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
-        }
-
-        find.Click += (_, _) => LoadPlateData();
-        addNote.Click += (_, _) => AddPlateNote();
-        deleteNoteButton.Click += (_, _) => DeleteSelectedPlateNote();
-        search.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter) { LoadPlateData(); e.SuppressKeyPress = true; } };
-        noteText.KeyDown += (_, e) =>
-        {
-            if (e.KeyCode == Keys.Enter && e.Control)
-            {
-                AddPlateNote();
-                e.SuppressKeyPress = true;
-            }
-        };
+        find.Click += (_, _) => SearchHistory();
+        search.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter) { SearchHistory(); e.SuppressKeyPress = true; } };
         return layout;
     }
 

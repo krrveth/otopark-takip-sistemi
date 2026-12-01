@@ -2,7 +2,6 @@
 using System.Collections.Generic;
 using System.Data;
 using System.ComponentModel;
-using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
@@ -18,7 +17,7 @@ public partial class Form1 : Form
 {
     private readonly string _databasePath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "AracTakip", "arac_takip.db");
+        "OtoparkTakipSistemi", "arac_takip.db");
 
     private readonly Color _navy = Color.FromArgb(17, 43, 105);
     private readonly Color _blue = Color.FromArgb(25, 91, 210);
@@ -37,7 +36,7 @@ public partial class Form1 : Form
     private DateTime _lastParkingClosingReminderCheck = DateTime.MinValue;
 
     private static readonly CultureInfo Tr = CultureInfo.GetCultureInfo("tr-TR");
-    private const int DatabaseSchemaVersion = 5;
+    private const int DatabaseSchemaVersion = 4;
 
     private enum AnalyticsPeriod
     {
@@ -65,11 +64,6 @@ public partial class Form1 : Form
     public Form1()
     {
         InitializeComponent();
-        const string attributionPrefix = "Otopark Giriş – Çıkış ve Ücret Takip Sistemi · ";
-        string attribution = DecryptAttribution();
-        _subtitleLabel.Text = attributionPrefix + attribution;
-        _subtitleLabel.Links.Add(attributionPrefix.Length, attribution.Length, AuthorProfileUrl);
-        _subtitleLabel.LinkClicked += AttributionLinkLabel_LinkClicked;
         _entryPlateCombo.KeyDown += EntryPlateCombo_KeyDown;
 
         // Designer açılırken veritabanı, yedekleme veya timer başlatılmaz.
@@ -176,13 +170,6 @@ CREATE TABLE IF NOT EXISTS AuditLogs (
     Details TEXT NOT NULL DEFAULT '',
     CreatedAt TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS PlateNotes (
-    Id INTEGER PRIMARY KEY AUTOINCREMENT,
-    Plate TEXT NOT NULL,
-    Note TEXT NOT NULL,
-    CreatedAt TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS IX_PlateNotes_PlateCreatedAt ON PlateNotes(Plate, CreatedAt DESC);
 CREATE TABLE IF NOT EXISTS SchemaInfo (Version INTEGER NOT NULL);
 ");
 
@@ -314,39 +301,6 @@ WHERE NOT EXISTS (SELECT 1 FROM Settings WHERE [Key]=$key);";
         command.ExecuteNonQuery();
     }
 
-    private void SavePlateNote(string inputPlate, string inputNote)
-    {
-        string plate = NormalizePlate(inputPlate);
-        string note = inputNote.Trim();
-        if (string.IsNullOrWhiteSpace(plate))
-            throw new ArgumentException("Plaka boş olamaz.", nameof(inputPlate));
-        if (string.IsNullOrWhiteSpace(note))
-            throw new ArgumentException("Vukuat notu boş olamaz.", nameof(inputNote));
-        if (note.Length > 500)
-            throw new ArgumentException("Vukuat notu en fazla 500 karakter olabilir.", nameof(inputNote));
-
-        using var connection = OpenDatabase();
-        using var transaction = connection.BeginTransaction();
-        using (var command = connection.CreateCommand())
-        {
-            command.Transaction = transaction;
-            command.CommandText = "INSERT INTO PlateNotes(Plate,Note,CreatedAt) VALUES($plate,$note,$createdAt);";
-            command.Parameters.AddWithValue("$plate", plate);
-            command.Parameters.AddWithValue("$note", note);
-            command.Parameters.AddWithValue("$createdAt", DateTime.Now.ToString("O", CultureInfo.InvariantCulture));
-            command.ExecuteNonQuery();
-        }
-        using (var knownPlate = connection.CreateCommand())
-        {
-            knownPlate.Transaction = transaction;
-            knownPlate.CommandText = "INSERT OR IGNORE INTO KnownPlates(Plate) VALUES($plate);";
-            knownPlate.Parameters.AddWithValue("$plate", plate);
-            knownPlate.ExecuteNonQuery();
-        }
-        WriteAudit(connection, transaction, "Plaka Vukuat Notu Eklendi", $"{plate} | {note}");
-        transaction.Commit();
-    }
-
     #endregion
 
     private void EntryActionButton_Click(object? sender, EventArgs e)
@@ -373,8 +327,6 @@ WHERE NOT EXISTS (SELECT 1 FROM Settings WHERE [Key]=$key);";
     {
         _insideGridContextMenu = new ContextMenuStrip();
         _insideGridContextMenu.Items.Add("Çıkışı Yap", null, (_, _) => CompleteVehicleExit());
-        _insideGridContextMenu.Items.Add(new ToolStripSeparator());
-        _insideGridContextMenu.Items.Add("Vukuat Ekle", null, (_, _) => AddIncidentNoteForSelectedVehicle());
         _insideGridContextMenu.Opening += (_, e) =>
         {
             Point cursor = _insideGrid.PointToClient(Cursor.Position);
@@ -396,93 +348,6 @@ WHERE NOT EXISTS (SELECT 1 FROM Settings WHERE [Key]=$key);";
         _insideGrid.CurrentCell = row.Cells[e.ColumnIndex];
         row.Selected = true;
         SelectVehicleForExit(row.Cells["Plate"].Value?.ToString());
-    }
-
-    private void AddIncidentNoteForSelectedVehicle()
-    {
-        if (_insideGrid.CurrentRow is not { } row || !_insideGrid.Columns.Contains("Plate"))
-            return;
-
-        string plate = row.Cells["Plate"].Value?.ToString() ?? string.Empty;
-        if (string.IsNullOrWhiteSpace(plate))
-            return;
-
-        using var dialog = new Form
-        {
-            Text = $"Vukuat Ekle — {plate}",
-            StartPosition = FormStartPosition.CenterParent,
-            FormBorderStyle = FormBorderStyle.FixedDialog,
-            MinimizeBox = false,
-            MaximizeBox = false,
-            ShowInTaskbar = false,
-            ClientSize = new Size(540, 238),
-            Font = new Font("Segoe UI", 9.5F)
-        };
-        dialog.Controls.Add(new Label
-        {
-            Text = $"{plate} plakası için vukuat notu:",
-            Location = new Point(16, 14),
-            AutoSize = true,
-            Font = new Font("Segoe UI", 10F, FontStyle.Bold)
-        });
-        var noteText = new TextBox
-        {
-            Location = new Point(16, 43),
-            Size = new Size(508, 128),
-            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
-            Multiline = true,
-            MaxLength = 500,
-            ScrollBars = ScrollBars.Vertical,
-            PlaceholderText = "Örn. Ücret ödemeden ayrıldı veya kart okunmadı"
-        };
-        dialog.Controls.Add(noteText);
-
-        var saveButton = new Button
-        {
-            Text = "Kaydet",
-            Location = new Point(352, 188),
-            Size = new Size(82, 34),
-            Anchor = AnchorStyles.Bottom | AnchorStyles.Right
-        };
-        var cancelButton = new Button
-        {
-            Text = "Vazgeç",
-            Location = new Point(442, 188),
-            Size = new Size(82, 34),
-            Anchor = AnchorStyles.Bottom | AnchorStyles.Right,
-            DialogResult = DialogResult.Cancel
-        };
-        saveButton.Click += (_, _) =>
-        {
-            if (string.IsNullOrWhiteSpace(noteText.Text))
-            {
-                MessageBox.Show(dialog, "Eklenecek vukuat notunu yazın.", "Vukuat Notu",
-                    MessageBoxButtons.OK, MessageBoxIcon.Information);
-                noteText.Focus();
-                return;
-            }
-
-            try
-            {
-                SavePlateNote(plate, noteText.Text);
-                dialog.DialogResult = DialogResult.OK;
-                dialog.Close();
-            }
-            catch (Exception ex)
-            {
-                AppErrorLog.Write(ex);
-                MessageBox.Show(dialog, "Vukuat notu kaydedilemedi:\n" + ex.Message,
-                    "Not Kaydetme Hatası", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
-        };
-        dialog.Controls.Add(saveButton);
-        dialog.Controls.Add(cancelButton);
-        dialog.AcceptButton = saveButton;
-        dialog.CancelButton = cancelButton;
-        dialog.Shown += (_, _) => noteText.Focus();
-
-        if (dialog.ShowDialog(this) == DialogResult.OK)
-            RefreshDashboard();
     }
 
     private void RefreshButton_Click(object? sender, EventArgs e)
@@ -840,26 +705,22 @@ WHERE rowid=$rowId AND ExitTime IS NULL;";
         var data = new DataTable();
         data.Columns.Add("Sıra", typeof(int));
         data.Columns.Add("Plate", typeof(string));
-        data.Columns.Add("Vukuat", typeof(string));
         data.Columns.Add("Giriş Saati", typeof(string));
         data.Columns.Add("İçeride Kalma Süresi", typeof(string));
         data.Columns.Add("Ücret", typeof(string));
         data.Columns.Add("Durum", typeof(string));
 
-        var rows = new List<(string Plate, DateTime Entry, int Free, decimal Fee, int IncidentCount)>();
+        var rows = new List<(string Plate, DateTime Entry, int Free, decimal Fee)>();
         string today = DateTime.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         using (var connection = OpenDatabase())
         using (var command = connection.CreateCommand())
         {
             command.CommandText = @"
-SELECT v.Plate,v.EntryTime,v.TariffFreeMinutes,v.TariffFlatFee,v.TariffJson,
-       (SELECT COUNT(*) FROM PlateNotes n
-        WHERE REPLACE(REPLACE(UPPER(TRIM(n.Plate)), ' ', ''), '-', '') =
-              REPLACE(REPLACE(UPPER(TRIM(v.Plate)), ' ', ''), '-', '')) AS IncidentCount
-FROM Visits v
-WHERE v.ExitTime IS NULL
-  AND TRIM(COALESCE(v.Plate,''))<>''
-  AND substr(v.EntryTime,1,10)=$today;";
+SELECT Plate,EntryTime,TariffFreeMinutes,TariffFlatFee,TariffJson
+FROM Visits
+WHERE ExitTime IS NULL
+  AND TRIM(COALESCE(Plate,''))<>''
+  AND substr(EntryTime,1,10)=$today;";
             command.Parameters.AddWithValue("$today", today);
             using var reader = command.ExecuteReader();
             while (reader.Read())
@@ -868,8 +729,7 @@ WHERE v.ExitTime IS NULL
                     continue;
                 string? tariffJson = reader.IsDBNull(4) ? null : reader.GetString(4);
                 decimal fee = CalculateFee(entry, DateTime.Now, tariffJson, reader.GetInt32(2), Convert.ToDecimal(reader.GetDouble(3), CultureInfo.InvariantCulture));
-                int incidentCount = Convert.ToInt32(reader.GetValue(5), CultureInfo.InvariantCulture);
-                rows.Add((reader.GetString(0), entry, reader.GetInt32(2), fee, incidentCount));
+                rows.Add((reader.GetString(0), entry, reader.GetInt32(2), fee));
             }
         }
 
@@ -883,8 +743,7 @@ WHERE v.ExitTime IS NULL
         {
             TimeSpan duration = DateTime.Now - row.Entry;
             bool due = row.Fee > 0;
-            data.Rows.Add(index++, row.Plate, row.IncidentCount > 0 ? row.IncidentCount.ToString("N0", Tr) : "—",
-                row.Entry.ToString("HH:mm"), FormatDuration(duration),
+            data.Rows.Add(index++, row.Plate, row.Entry.ToString("HH:mm"), FormatDuration(duration),
                 row.Fee.ToString("C2", Tr), due ? "Ödeme Bekliyor" : "Ücretsiz");
         }
 
@@ -898,9 +757,6 @@ WHERE v.ExitTime IS NULL
             var plateColumn = CreateBoundTextColumn("Plate", "Plate", "Plaka", 90);
             plateColumn.DefaultCellStyle.Font = new Font("Segoe UI", 9.5F, FontStyle.Bold);
             _insideGrid.Columns.Add(plateColumn);
-            var incidentCountColumn = CreateBoundTextColumn("IncidentCount", "Vukuat", "Vukuat", 48);
-            incidentCountColumn.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
-            _insideGrid.Columns.Add(incidentCountColumn);
             _insideGrid.Columns.Add(CreateBoundTextColumn("EntryTime", "Giriş Saati", "Giriş Saati", 70));
             _insideGrid.Columns.Add(CreateBoundTextColumn("Duration", "İçeride Kalma Süresi", "İçeride Kalma Süresi", 115));
             _insideGrid.Columns.Add(CreateBoundTextColumn("Fee", "Ücret", "Ücret", 85));
@@ -961,12 +817,6 @@ WHERE v.ExitTime IS NULL
             cellStyle.ForeColor = due ? _red : _green;
             cellStyle.Font = new Font("Segoe UI", 9F, FontStyle.Bold);
             cellStyle.BackColor = due ? Color.FromArgb(255, 239, 240) : Color.FromArgb(237, 249, 241);
-        }
-        else if (_insideGrid.Columns[e.ColumnIndex].Name == "IncidentCount" &&
-                 int.TryParse(Convert.ToString(e.Value, CultureInfo.InvariantCulture), out int incidentCount) && incidentCount > 0)
-        {
-            cellStyle.ForeColor = _red;
-            cellStyle.Font = new Font("Segoe UI", 9F, FontStyle.Bold);
         }
 
         cellStyle.SelectionBackColor = cellStyle.BackColor.IsEmpty ? Color.White : cellStyle.BackColor;
@@ -1510,27 +1360,8 @@ INSERT INTO TariffTiers(FromMinute,ToMinute,Fee) VALUES
 
     #endregion
 
-    private const string AuthorProfileUrl = "https://github.com/krrveth";
-
-    private static string DecryptAttribution()
+    private void _subtitleLabel_Click(object sender, EventArgs e)
     {
-        byte[] encrypted = { 23, 59, 62, 63, 122, 56, 35, 122, 49, 40, 40, 44, 63, 46, 50 };
-        const byte key = 0x5A;
-        for (int i = 0; i < encrypted.Length; i++)
-            encrypted[i] ^= key;
-        return System.Text.Encoding.UTF8.GetString(encrypted);
-    }
 
-    private void AttributionLinkLabel_LinkClicked(object? sender, LinkLabelLinkClickedEventArgs e)
-    {
-        try
-        {
-            Process.Start(new ProcessStartInfo(AuthorProfileUrl) { UseShellExecute = true });
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show("GitHub profili açılamadı:\n" + ex.Message,
-                "Bağlantı Hatası", MessageBoxButtons.OK, MessageBoxIcon.Error);
-        }
     }
 }
