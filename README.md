@@ -4,6 +4,8 @@
 
 Windows için genel amaçlı bir masaüstü araç ve otopark takip uygulaması. Araç giriş ve çıkışlarını, tarifeleri, tahsilatları ve ziyaret geçmişini SQLite veritabanında tutar.
 
+<img width="747" height="463" alt="Ekran görüntüsü 2026-12-01 214937" src="https://github.com/user-attachments/assets/2f891d44-00e1-4342-8139-515a2ffca2a3" />
+
 Made by [krrveth](https://github.com/krrveth).
 
 ## Özellikler
