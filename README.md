@@ -1,4 +1,5 @@
-﻿# Otopark Takip Sistemi
+Sürüm: 2.2.1
+ # Otopark Takip Sistemi
 
 Windows için genel amaçlı bir masaüstü otopark takip uygulaması. Araç giriş ve çıkışlarını, tarifeleri, tahsilatları ve ziyaret geçmişini SQLite veritabanında tutar.
 
