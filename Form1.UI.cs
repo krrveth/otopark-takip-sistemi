@@ -301,18 +301,19 @@ WHERE (substr(EntryTime,1,10) >= $from AND substr(EntryTime,1,10) < $to)
     private Control BuildDetailedReports()
     {
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, BackColor = Color.White, Padding = new Padding(12) };
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 76));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 108));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-        var filters = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 6, RowCount = 2 };
+        var filters = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 6, RowCount = 3 };
         filters.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 90));
         filters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        filters.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 38));
+        filters.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 90));
         filters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        filters.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 125));
-        filters.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 125));
-        filters.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
-        filters.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+        filters.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 160));
+        filters.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 170));
+        filters.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
+        filters.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
+        filters.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
         filters.Controls.Add(new Label { Text = "Başlangıç", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft }, 0, 0);
         var from = new DateTimePicker { Dock = DockStyle.Fill, Format = DateTimePickerFormat.Short, Value = DateTime.Today };
         filters.Controls.Add(from, 1, 0);
@@ -324,13 +325,17 @@ WHERE (substr(EntryTime,1,10) >= $from AND substr(EntryTime,1,10) < $to)
         type.SelectedIndex = 0;
         filters.Controls.Add(type, 0, 1);
         filters.SetColumnSpan(type, 2);
+        filters.Controls.Add(new Label { Text = "Plaka", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft }, 2, 1);
+        var plateFilter = CreateTextBox("Tüm plakalar");
+        filters.Controls.Add(plateFilter, 3, 1);
+        filters.SetColumnSpan(plateFilter, 3);
         var show = CreateSmallButton("Raporu Göster");
         var export = CreateSmallButton("CSV Dışa Aktar");
         filters.Controls.Add(show, 4, 0);
         filters.Controls.Add(export, 5, 0);
-        var hint = new Label { Text = "Raporlar seçilen tarih aralığına göre oluşturulur.", Dock = DockStyle.Fill, ForeColor = Color.FromArgb(105, 113, 128), TextAlign = ContentAlignment.MiddleLeft };
-        filters.Controls.Add(hint, 2, 1);
-        filters.SetColumnSpan(hint, 4);
+        var hint = new Label { Text = "Plaka alanını boş bırakarak tüm plakaları gösterin. Giriş ve çıkış hareketleri en yeniden eskiye sıralanır.", Dock = DockStyle.Fill, ForeColor = Color.FromArgb(105, 113, 128), TextAlign = ContentAlignment.MiddleLeft };
+        filters.Controls.Add(hint, 0, 2);
+        filters.SetColumnSpan(hint, 6);
         layout.Controls.Add(filters, 0, 0);
 
         var grid = CreateReportGrid();
@@ -339,6 +344,10 @@ WHERE (substr(EntryTime,1,10) >= $from AND substr(EntryTime,1,10) < $to)
         {
             DateTime start = from.Value.Date;
             DateTime end = to.Value.Date;
+            string plateFilterValue = new string(plateFilter.Text
+                .Where(char.IsLetterOrDigit)
+                .Select(char.ToUpperInvariant)
+                .ToArray());
             if (type.SelectedIndex == 2) start = end.AddDays(-6);
             if (type.SelectedIndex == 3) start = new DateTime(end.Year, end.Month, 1);
             if (type.SelectedIndex == 1) start = end;
@@ -354,16 +363,37 @@ WHERE (substr(EntryTime,1,10) >= $from AND substr(EntryTime,1,10) < $to)
             command.CommandText = type.SelectedIndex == 1
                 ? @"SELECT Plate AS [Plaka], EntryTime AS [Giriş Tarihi], ExitTime AS [Çıkış Tarihi],
                            ROUND(COALESCE(Fee,0),2) AS [Ücret (TL)], PaymentTime AS [Tahsilat Tarihi], 'Kart' AS [Durum]
-                    FROM Visits WHERE Paid=1 AND substr(PaymentTime,1,10) BETWEEN $from AND $to ORDER BY ExitTime DESC, EntryTime DESC;"
-                : @"SELECT Plate AS [Plaka], EntryTime AS [Giriş Tarihi], ExitTime AS [Çıkış Tarihi],
-                           ROUND(COALESCE(Fee,0),2) AS [Ücret (TL)],
-                           CASE WHEN Paid=1 THEN 'Kart' WHEN ExitTime IS NOT NULL THEN 'Ücretsiz' ELSE 'İçeride' END AS [Durum]
-                    FROM Visits WHERE substr(EntryTime,1,10) BETWEEN $from AND $to ORDER BY ExitTime DESC, EntryTime DESC;";
+                    FROM Visits WHERE Paid=1 AND substr(PaymentTime,1,10) BETWEEN $from AND $to
+                      AND ($plate='' OR REPLACE(REPLACE(UPPER(TRIM(Plate)), ' ', ''), '-', '')=$plate)
+                    ORDER BY ExitTime DESC, EntryTime DESC;"
+                : @"SELECT Plate AS [Plaka], MovementTime AS [Hareket Tarihi], Movement AS [Hareket],
+                           ROUND(Fee,2) AS [Ücret (TL)], Details AS [Detay]
+                    FROM (
+                        SELECT v.Plate, v.EntryTime AS MovementTime, v.Id AS SortId,
+                               'Araç Girişi' AS Movement, NULL AS Fee, 'Giriş kaydedildi' AS Details
+                        FROM Visits v
+                        WHERE substr(v.EntryTime,1,10) BETWEEN $from AND $to
+                          AND ($plate='' OR REPLACE(REPLACE(UPPER(TRIM(v.Plate)), ' ', ''), '-', '')=$plate)
+                        UNION ALL
+                        SELECT v.Plate, v.ExitTime AS MovementTime, v.Id AS SortId,
+                               'Araç Çıkışı' AS Movement, COALESCE(v.Fee,0) AS Fee,
+                               CASE WHEN v.PaymentMethod LIKE 'Ödeme Yapmadan Çıkış:%' THEN v.PaymentMethod
+                                    WHEN v.PaymentMethod LIKE 'Muaf:%' THEN v.PaymentMethod
+                                    WHEN v.Paid=1 THEN 'Kart tahsil edildi'
+                                    WHEN COALESCE(v.Fee,0)=0 THEN 'Ücretsiz çıkış'
+                                    ELSE 'Ücret tahsil edilmedi' END AS Details
+                        FROM Visits v
+                        WHERE v.ExitTime IS NOT NULL AND substr(v.ExitTime,1,10) BETWEEN $from AND $to
+                          AND ($plate='' OR REPLACE(REPLACE(UPPER(TRIM(v.Plate)), ' ', ''), '-', '')=$plate)
+                    )
+                    ORDER BY MovementTime DESC, SortId DESC, Movement DESC;";
             command.Parameters.AddWithValue("$from", start.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
             command.Parameters.AddWithValue("$to", end.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+            command.Parameters.AddWithValue("$plate", plateFilterValue);
             using var reader = command.ExecuteReader();
             table.Load(reader);
-            FormatReportDateColumns(table, "Giriş Tarihi", "Çıkış Tarihi", "Tahsilat Tarihi");
+            FormatReportCurrencyColumns(table, "Ücret (TL)");
+            FormatReportDateColumns(table, "Hareket Tarihi", "Giriş Tarihi", "Çıkış Tarihi", "Tahsilat Tarihi");
             BindTextTable(grid, table);
         }
         show.Click += (_, _) => LoadReport();
@@ -389,6 +419,96 @@ WHERE (substr(EntryTime,1,10) >= $from AND substr(EntryTime,1,10) < $to)
                 if (DateTime.TryParse(rawValue, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTime dateTime))
                     row[columnName] = dateTime.ToString("dd.MM.yyyy HH:mm", CultureInfo.GetCultureInfo("tr-TR"));
             }
+        }
+    }
+
+    private static void FormatReportCurrencyColumns(DataTable table, params string[] columnNames)
+    {
+        CultureInfo turkishCulture = CultureInfo.GetCultureInfo("tr-TR");
+        foreach (string columnName in columnNames)
+        {
+            if (!table.Columns.Contains(columnName))
+                continue;
+
+            DataColumn sourceColumn = table.Columns[columnName]!;
+            var displayColumn = table.Columns.Add(columnName + "__Formatted", typeof(string));
+            displayColumn.SetOrdinal(sourceColumn.Ordinal);
+            foreach (DataRow row in table.Rows)
+            {
+                object value = row[sourceColumn];
+                row[displayColumn] = value == DBNull.Value
+                    ? string.Empty
+                    : TryConvertReportAmount(value, out decimal amount)
+                        ? amount.ToString("N2", turkishCulture)
+                        : "Okunamadı";
+            }
+
+            table.Columns.Remove(sourceColumn);
+            displayColumn.ColumnName = columnName;
+        }
+    }
+
+    private static bool TryConvertReportAmount(object value, out decimal amount)
+    {
+        CultureInfo invariantCulture = CultureInfo.InvariantCulture;
+        CultureInfo turkishCulture = CultureInfo.GetCultureInfo("tr-TR");
+        const NumberStyles styles = NumberStyles.Number | NumberStyles.AllowExponent;
+
+        if (value is byte[] bytes)
+        {
+            string text = System.Text.Encoding.UTF8.GetString(bytes).Trim('\0', ' ', '\t', '\r', '\n');
+            if (decimal.TryParse(text, styles, invariantCulture, out amount) ||
+                decimal.TryParse(text, styles, turkishCulture, out amount))
+                return true;
+
+            if (bytes.Length == 16)
+            {
+                try
+                {
+                    amount = new decimal(new[]
+                    {
+                        BitConverter.ToInt32(bytes, 0),
+                        BitConverter.ToInt32(bytes, 4),
+                        BitConverter.ToInt32(bytes, 8),
+                        BitConverter.ToInt32(bytes, 12)
+                    });
+                    return true;
+                }
+                catch (ArgumentException)
+                {
+                }
+            }
+
+            if (bytes.Length == sizeof(double))
+            {
+                try
+                {
+                    double number = BitConverter.ToDouble(bytes, 0);
+                    if (double.IsFinite(number))
+                    {
+                        amount = Convert.ToDecimal(number, invariantCulture);
+                        return true;
+                    }
+                }
+                catch (OverflowException)
+                {
+                }
+            }
+
+            amount = 0m;
+            return false;
+        }
+
+        try
+        {
+            amount = Convert.ToDecimal(value, invariantCulture);
+            return true;
+        }
+        catch (Exception ex) when (ex is FormatException or InvalidCastException or OverflowException)
+        {
+            string text = Convert.ToString(value, invariantCulture) ?? string.Empty;
+            return decimal.TryParse(text, styles, invariantCulture, out amount) ||
+                   decimal.TryParse(text, styles, turkishCulture, out amount);
         }
     }
 
@@ -494,7 +614,7 @@ WHERE (substr(EntryTime,1,10) >= $from AND substr(EntryTime,1,10) < $to)
 SELECT Plate AS [Plaka], EntryTime AS [Giriş Tarihi], ExitTime AS [Çıkış Tarihi],
        CASE WHEN ExitTime IS NULL THEN 'İçeride' ELSE 'Çıkış Yapıldı' END AS [Ziyaret Durumu],
        ROUND(COALESCE(Fee,0),2) AS [Ücret (TL)],
-       CASE WHEN Paid=1 THEN 'Kart' WHEN ExitTime IS NOT NULL THEN 'Ücretsiz' ELSE '-' END AS [Ödeme]
+       CASE WHEN PaymentMethod LIKE 'Ödeme Yapmadan Çıkış:%' THEN PaymentMethod WHEN PaymentMethod LIKE 'Muaf:%' THEN PaymentMethod WHEN Paid=1 THEN 'Kart' WHEN ExitTime IS NOT NULL THEN 'Ücretsiz' ELSE '-' END AS [Ödeme]
 FROM Visits
 WHERE REPLACE(REPLACE(UPPER(TRIM(Plate)), ' ', ''), '-', '') =
       REPLACE(REPLACE(UPPER($plate), ' ', ''), '-', '')
@@ -711,10 +831,16 @@ WHERE Id=$id
     {
         var tabs = new TabControl { Dock = DockStyle.Fill, Font = new Font("Segoe UI", 9.5F), Padding = new Point(12, 5) };
         var tariffTab = new TabPage("Tarife Yönetimi") { BackColor = Color.White, Padding = new Padding(12) };
+        var exemptTab = new TabPage("Muaf Araçlar") { BackColor = Color.White, Padding = new Padding(12) };
+        var notificationTab = new TabPage("Bildirimler") { BackColor = Color.White, Padding = new Padding(12) };
         var backupTab = new TabPage("Yedekleme") { BackColor = Color.White, Padding = new Padding(12) };
         tariffTab.Controls.Add(BuildTariffSettings());
+        exemptTab.Controls.Add(BuildExemptVehicleSettings());
+        notificationTab.Controls.Add(BuildNotificationSettings());
         backupTab.Controls.Add(BuildBackupSettings());
         tabs.TabPages.Add(tariffTab);
+        tabs.TabPages.Add(exemptTab);
+        tabs.TabPages.Add(notificationTab);
         tabs.TabPages.Add(backupTab);
         return tabs;
     }
@@ -823,6 +949,113 @@ WHERE Id=$id
                 ? "Kademeli tarife seçildi. Aralık ve ücret alanlarına yalnızca sayısal değer girin."
                 : "Sabit tarife seçildi. Ücretsiz süre sonrasında sabit ücret alınır.";
         }
+    }
+
+    private Control BuildExemptVehicleSettings()
+    {
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, BackColor = Color.White };
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 78));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.Controls.Add(SectionHeading("Ödemeden Muaf Araçlar"), 0, 0);
+
+        var fields = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, Padding = new Padding(0, 2, 0, 4) };
+        fields.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 190));
+        fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        fields.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
+        fields.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        fields.Controls.Add(new Label { Text = "Plaka", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft }, 0, 0);
+        fields.Controls.Add(new Label { Text = "Muafiyet Sebebi", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft }, 1, 0);
+
+        var plate = CreateTextBox("Örnek: 03 ABC 123");
+        var reason = CreateTextBox("Ödemeden muaf olma sebebi");
+        reason.MaxLength = 300;
+        fields.Controls.Add(plate, 0, 1);
+        fields.Controls.Add(reason, 1, 1);
+        layout.Controls.Add(fields, 0, 1);
+
+        var grid = CreateReportGrid();
+        var actions = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Padding = new Padding(0, 2, 0, 4) };
+        actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        var save = CreateActionButton("Muafiyeti Kaydet / Güncelle", _green, Color.White);
+        save.Click += (_, _) => SaveExemptVehicle(plate, reason, grid);
+        var delete = CreateActionButton("Seçili Muafiyeti Sil", _red, Color.White);
+        delete.Click += (_, _) => DeleteExemptVehicle(grid, plate, reason);
+        actions.Controls.Add(save, 0, 0);
+        actions.Controls.Add(delete, 1, 0);
+        layout.Controls.Add(actions, 0, 2);
+
+        grid.ReadOnly = true;
+        grid.SelectionChanged += (_, _) =>
+        {
+            if (grid.CurrentRow == null || grid.CurrentRow.IsNewRow)
+                return;
+            plate.Text = grid.CurrentRow.Cells["Plaka"].Value?.ToString() ?? string.Empty;
+            reason.Text = grid.CurrentRow.Cells["Muafiyet Sebebi"].Value?.ToString() ?? string.Empty;
+        };
+        LoadExemptVehicles(grid);
+        layout.Controls.Add(grid, 0, 3);
+        return layout;
+    }
+
+    private Control BuildNotificationSettings()
+    {
+        var layout = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 2, RowCount = 4, Height = 235, Padding = new Padding(4) };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 190));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 52));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 70));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 52));
+
+        var heading = SectionHeading("Kapanış Uyarısı");
+        layout.Controls.Add(heading, 0, 0);
+        layout.SetColumnSpan(heading, 2);
+
+        layout.Controls.Add(new Label
+        {
+            Text = "Uyarı saati",
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft
+        }, 0, 1);
+
+        var reminderTime = new DateTimePicker
+        {
+            Format = DateTimePickerFormat.Custom,
+            CustomFormat = "HH:mm",
+            ShowUpDown = true,
+            Value = DateTime.Today.Add(DefaultParkingClosingReminderTime),
+            Width = 110,
+            Anchor = AnchorStyles.Left
+        };
+        layout.Controls.Add(reminderTime, 1, 1);
+
+        var hint = new Label
+        {
+            Text = "Seçilen saatten sonra içeride araç varsa kapanış uyarısı günde bir kez gösterilir. Varsayılan saat 23:00'tür.",
+            Dock = DockStyle.Fill,
+            BackColor = _paleBlue,
+            ForeColor = _navy,
+            Padding = new Padding(10),
+            TextAlign = ContentAlignment.MiddleLeft
+        };
+        layout.Controls.Add(hint, 0, 2);
+        layout.SetColumnSpan(hint, 2);
+
+        var save = CreateActionButton("Uyarı Saatini Kaydet", _blue, Color.White);
+        save.Width = 220;
+        save.Height = 38;
+        save.Anchor = AnchorStyles.Left;
+        save.Click += (_, _) => SaveParkingClosingReminderSettings(reminderTime);
+        layout.Controls.Add(save, 0, 3);
+        layout.SetColumnSpan(save, 2);
+
+        using (var connection = OpenDatabase())
+            reminderTime.Value = DateTime.Today.Add(ReadParkingClosingReminderTime(connection));
+
+        return layout;
     }
 
     private Control BuildBackupSettings()

@@ -37,7 +37,9 @@ public partial class Form1 : Form
     private DateTime _lastParkingClosingReminderCheck = DateTime.MinValue;
 
     private static readonly CultureInfo Tr = CultureInfo.GetCultureInfo("tr-TR");
-    private const int DatabaseSchemaVersion = 5;
+    private const int DatabaseSchemaVersion = 6;
+    private const string ParkingClosingReminderTimeSetting = "ParkingClosingReminderTime";
+    private static readonly TimeSpan DefaultParkingClosingReminderTime = TimeSpan.FromHours(23);
 
     private enum AnalyticsPeriod
     {
@@ -45,6 +47,13 @@ public partial class Form1 : Form
         Weekly,
         Monthly,
         Yearly
+    }
+
+    private enum PaymentDecision
+    {
+        Cancelled,
+        ConfirmedPaid,
+        ExitWithoutPayment
     }
 
     private sealed class TariffTier
@@ -163,6 +172,11 @@ CREATE TABLE IF NOT EXISTS Visits (
     TariffJson TEXT NULL
 );
 CREATE TABLE IF NOT EXISTS KnownPlates (Plate TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS ExemptVehicles (
+    Plate TEXT PRIMARY KEY COLLATE NOCASE,
+    Reason TEXT NOT NULL,
+    CreatedAt TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS Settings ([Key] TEXT PRIMARY KEY, [Value] TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS TariffTiers (
     Id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -212,6 +226,7 @@ CREATE TABLE IF NOT EXISTS SchemaInfo (Version INTEGER NOT NULL);
         SetDefaultSetting(connection, transaction, "FreeMinutes", "90");
         SetDefaultSetting(connection, transaction, "FlatFee", "45");
         SetDefaultSetting(connection, transaction, "TariffMode", "Flat");
+        SetDefaultSetting(connection, transaction, ParkingClosingReminderTimeSetting, "23:00");
 
         ExecuteNonQuery(connection, transaction, @"
 INSERT INTO TariffTiers(FromMinute,ToMinute,Fee)
@@ -372,13 +387,51 @@ WHERE NOT EXISTS (SELECT 1 FROM Settings WHERE [Key]=$key);";
     private void ConfigureInsideGridContextMenu()
     {
         _insideGridContextMenu = new ContextMenuStrip();
+        var queryIncidents = new ToolStripMenuItem("Vukuatları Sorgula") { Visible = false };
+        var queryExemption = new ToolStripMenuItem("Muafiyet Sorgula") { Visible = false };
+        queryIncidents.Click += (_, _) => ShowIncidentNotesForSelectedVehicle();
+        queryExemption.Click += (_, _) => ShowExemptionReasonForSelectedVehicle();
         _insideGridContextMenu.Items.Add("Çıkışı Yap", null, (_, _) => CompleteVehicleExit());
         _insideGridContextMenu.Items.Add(new ToolStripSeparator());
         _insideGridContextMenu.Items.Add("Vukuat Ekle", null, (_, _) => AddIncidentNoteForSelectedVehicle());
+        _insideGridContextMenu.Items.Add(queryIncidents);
+        _insideGridContextMenu.Items.Add(queryExemption);
         _insideGridContextMenu.Opening += (_, e) =>
         {
             Point cursor = _insideGrid.PointToClient(Cursor.Position);
-            e.Cancel = _insideGrid.HitTest(cursor.X, cursor.Y).RowIndex < 0;
+            if (_insideGrid.HitTest(cursor.X, cursor.Y).RowIndex < 0 ||
+                _insideGrid.CurrentRow is not { } row || !_insideGrid.Columns.Contains("Plate"))
+            {
+                e.Cancel = true;
+                return;
+            }
+
+            queryIncidents.Visible = false;
+            queryExemption.Visible = false;
+            string plate = row.Cells["Plate"].Value?.ToString() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(plate) || plate == "(Plaka Yok)")
+                return;
+
+            try
+            {
+                using var connection = OpenDatabase();
+                using (var command = connection.CreateCommand())
+                {
+                    command.CommandText = @"
+SELECT COUNT(*) FROM PlateNotes
+WHERE REPLACE(REPLACE(UPPER(TRIM(Plate)), ' ', ''), '-', '') =
+      REPLACE(REPLACE(UPPER(TRIM($plate)), ' ', ''), '-', '');";
+                    command.Parameters.AddWithValue("$plate", plate);
+                    queryIncidents.Visible = Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture) > 0;
+                }
+                queryExemption.Visible = !string.IsNullOrWhiteSpace(GetExemptVehicleReason(connection, plate));
+            }
+            catch (Exception ex)
+            {
+                AppErrorLog.Write(ex);
+                queryIncidents.Visible = false;
+                queryExemption.Visible = false;
+            }
         };
         _insideGrid.ContextMenuStrip = _insideGridContextMenu;
         _insideGrid.CellMouseDown += InsideGrid_CellMouseDown;
@@ -485,6 +538,100 @@ WHERE NOT EXISTS (SELECT 1 FROM Settings WHERE [Key]=$key);";
             RefreshDashboard();
     }
 
+    private void ShowIncidentNotesForSelectedVehicle()
+    {
+        if (_insideGrid.CurrentRow is not { } row || !_insideGrid.Columns.Contains("Plate"))
+            return;
+
+        string plate = row.Cells["Plate"].Value?.ToString() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(plate) || plate == "(Plaka Yok)")
+            return;
+
+        var notes = new List<string>();
+        using (var connection = OpenDatabase())
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = @"
+SELECT CreatedAt,Note FROM PlateNotes
+WHERE REPLACE(REPLACE(UPPER(TRIM(Plate)), ' ', ''), '-', '') =
+      REPLACE(REPLACE(UPPER(TRIM($plate)), ' ', ''), '-', '')
+ORDER BY CreatedAt DESC, Id DESC;";
+            command.Parameters.AddWithValue("$plate", plate);
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                string createdAt = reader.GetString(0);
+                string timestamp = DateTime.TryParse(createdAt, CultureInfo.InvariantCulture,
+                    DateTimeStyles.RoundtripKind, out DateTime created)
+                    ? created.ToString("dd.MM.yyyy HH:mm", Tr)
+                    : createdAt;
+                notes.Add($"{timestamp}\r\n{reader.GetString(1)}");
+            }
+        }
+
+        if (notes.Count == 0)
+        {
+            MessageBox.Show(this, "Bu plakaya ait vukuat kaydı bulunamadı.", "Vukuat Sorgula",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        using var dialog = new Form
+        {
+            Text = $"Vukuatlar — {plate}",
+            StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.Sizable,
+            MinimizeBox = false,
+            MaximizeBox = true,
+            ShowInTaskbar = false,
+            ClientSize = new Size(640, 420),
+            MinimumSize = new Size(480, 300),
+            Font = new Font("Segoe UI", 9.5F)
+        };
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = new Padding(12) };
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+        layout.Controls.Add(new TextBox
+        {
+            Dock = DockStyle.Fill,
+            Multiline = true,
+            ReadOnly = true,
+            ScrollBars = ScrollBars.Vertical,
+            WordWrap = true,
+            Text = string.Join(Environment.NewLine + Environment.NewLine, notes)
+        }, 0, 0);
+        var close = new Button { Text = "Kapat", Width = 90, Height = 32, Anchor = AnchorStyles.Right, DialogResult = DialogResult.OK };
+        layout.Controls.Add(close, 0, 1);
+        dialog.Controls.Add(layout);
+        dialog.AcceptButton = close;
+        dialog.CancelButton = close;
+        dialog.ShowDialog(this);
+    }
+
+    private void ShowExemptionReasonForSelectedVehicle()
+    {
+        if (_insideGrid.CurrentRow is not { } row || !_insideGrid.Columns.Contains("Plate"))
+            return;
+
+        string plate = row.Cells["Plate"].Value?.ToString() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(plate) || plate == "(Plaka Yok)")
+            return;
+
+        string? reason;
+        using (var connection = OpenDatabase())
+            reason = GetExemptVehicleReason(connection, plate);
+
+        if (string.IsNullOrWhiteSpace(reason))
+        {
+            MessageBox.Show(this, "Bu plaka için muafiyet kaydı bulunamadı.", "Muafiyet Sorgula",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        MessageBox.Show(this, $"Plaka: {plate}\n\nMuafiyet sebebi:\n{reason}", "Muafiyet Sorgula",
+            MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
     private void RefreshButton_Click(object? sender, EventArgs e)
     {
         RefreshDashboard();
@@ -493,22 +640,30 @@ WHERE NOT EXISTS (SELECT 1 FROM Settings WHERE [Key]=$key);";
     private void CheckParkingClosingReminder()
     {
         DateTime now = DateTime.Now;
-        if (now.Hour < 23 || _lastParkingClosingReminderDate.Date == now.Date || IsDisposed || Disposing || !Visible ||
+        if (_lastParkingClosingReminderDate.Date == now.Date || IsDisposed || Disposing || !Visible ||
             now - _lastParkingClosingReminderCheck < TimeSpan.FromMinutes(1))
             return;
 
         _lastParkingClosingReminderCheck = now;
         int vehiclesInside;
+        TimeSpan reminderTime;
         using (var connection = OpenDatabase())
+        {
+            reminderTime = ReadParkingClosingReminderTime(connection);
+            if (now.TimeOfDay < reminderTime)
+                return;
+
             vehiclesInside = ReadScalarInt(connection, "SELECT COUNT(*) FROM Visits WHERE ExitTime IS NULL;");
+        }
 
         if (vehiclesInside > 0)
         {
             _lastParkingClosingReminderDate = now.Date;
+            string reminderTimeText = DateTime.Today.Add(reminderTime).ToString("HH:mm", CultureInfo.InvariantCulture);
             MessageBox.Show(
-                $"Gece yarısından sonra otoparkta araç kalmamalıdır. Şu anda içeride {vehiclesInside} araç görünüyor.\n\n" +
-                "Lütfen saat 00:00 olmadan araç çıkışlarını tamamlayın.",
-                "Gece Yarısı Otopark Uyarısı", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                $"Ayarlanan kapanış uyarı saati ({reminderTimeText}) geldi. Şu anda içeride {vehiclesInside} araç görünüyor.\n\n" +
+                "Lütfen araç çıkışlarını tamamlayın.",
+                "Otopark Kapanış Uyarısı", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
@@ -664,19 +819,37 @@ ORDER BY rowid DESC LIMIT 1;";
             alreadyPaid = reader.GetInt32(5) == 1;
         }
 
-        decimal fee = CalculateFee(entryTime, DateTime.Now, tariffJson, freeMinutes, flatFee);
+        string? exemptionReason = GetExemptVehicleReason(connection, plate);
+        bool exemptWithoutPayment = !alreadyPaid && !string.IsNullOrWhiteSpace(exemptionReason);
+        decimal fee = exemptWithoutPayment
+            ? 0m
+            : CalculateFee(entryTime, DateTime.Now, tariffJson, freeMinutes, flatFee);
+        bool exitWithoutPayment = false;
+        string? unpaidExitNote = null;
         if (fee > 0 && !alreadyPaid)
         {
-            var result = MessageBox.Show(
-                $"Plaka: {plate}\nÜcret: {fee.ToString("C2", Tr)}\n\n" +
-                "Harici POS cihazında ücretin tahsil edildiğini onaylıyor musunuz?\n" +
-                "Onay verdiğinizde tahsilat ve araç çıkışı kaydedilir.",
-                "Ücret Tahsilat Onayı", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-            if (result != DialogResult.Yes)
+            PaymentDecision decision = ShowPaymentConfirmation(plate, fee);
+            if (decision == PaymentDecision.Cancelled)
                 return;
+
+            if (decision == PaymentDecision.ExitWithoutPayment)
+            {
+                unpaidExitNote = PromptForUnpaidExitNote(plate);
+                if (unpaidExitNote == null)
+                    return;
+                exitWithoutPayment = true;
+                fee = CalculateFee(entryTime, DateTime.Now, tariffJson, freeMinutes, flatFee);
+            }
         }
 
         using var transaction = connection.BeginTransaction();
+        bool paymentCollected = fee > 0 && !exitWithoutPayment;
+        string exitTime = DateTime.Now.ToString("O", CultureInfo.InvariantCulture);
+        string paymentMethod = exemptWithoutPayment
+            ? "Muaf: " + exemptionReason
+            : exitWithoutPayment
+                ? "Ödeme Yapmadan Çıkış: " + unpaidExitNote
+                : fee > 0 ? "Kart" : "Ücretsiz";
         using (var update = connection.CreateCommand())
         {
             update.Transaction = transaction;
@@ -689,10 +862,10 @@ SET Fee=$fee,
     ExitTime=$exitTime
 WHERE rowid=$rowId AND ExitTime IS NULL;";
             update.Parameters.AddWithValue("$fee", (double)fee);
-            update.Parameters.AddWithValue("$paid", fee > 0 ? 1 : 0);
-            update.Parameters.AddWithValue("$paymentTime", fee > 0 ? DateTime.Now.ToString("O") : DBNull.Value);
-            update.Parameters.AddWithValue("$method", fee > 0 ? "Kart" : "Ücretsiz");
-            update.Parameters.AddWithValue("$exitTime", DateTime.Now.ToString("O"));
+            update.Parameters.AddWithValue("$paid", paymentCollected ? 1 : 0);
+            update.Parameters.AddWithValue("$paymentTime", paymentCollected ? exitTime : DBNull.Value);
+            update.Parameters.AddWithValue("$method", paymentMethod);
+            update.Parameters.AddWithValue("$exitTime", exitTime);
             update.Parameters.AddWithValue("$rowId", rowId);
             if (update.ExecuteNonQuery() != 1)
             {
@@ -702,11 +875,169 @@ WHERE rowid=$rowId AND ExitTime IS NULL;";
                 return;
             }
         }
-        WriteAudit(connection, transaction, "Araç Çıkışı", $"{plate} | {fee.ToString("F2", CultureInfo.InvariantCulture)} TL");
+        if (unpaidExitNote != null)
+        {
+            using var note = connection.CreateCommand();
+            note.Transaction = transaction;
+            note.CommandText = "INSERT INTO PlateNotes(Plate,Note,CreatedAt) VALUES($plate,$note,$createdAt);";
+            note.Parameters.AddWithValue("$plate", plate);
+            note.Parameters.AddWithValue("$note", unpaidExitNote);
+            note.Parameters.AddWithValue("$createdAt", exitTime);
+            note.ExecuteNonQuery();
+            WriteAudit(connection, transaction, "Plaka Vukuat Notu Eklendi", $"{plate} | {unpaidExitNote}");
+        }
+        WriteAudit(connection, transaction,
+            exitWithoutPayment ? "Ödeme Yapmadan Çıkış" : exemptWithoutPayment ? "Muaf Araç Çıkışı" : "Araç Çıkışı",
+            exitWithoutPayment
+                ? $"{plate} | {fee.ToString("F2", CultureInfo.InvariantCulture)} TL tahsil edilmedi | {unpaidExitNote}"
+                : exemptWithoutPayment
+                ? $"{plate} | Muafiyet sebebi: {exemptionReason}"
+                : $"{plate} | {fee.ToString("F2", CultureInfo.InvariantCulture)} TL");
         transaction.Commit();
 
         RefreshDashboard();
         LoadExitPlateChoices();
+    }
+
+    private PaymentDecision ShowPaymentConfirmation(string plate, decimal fee)
+    {
+        PaymentDecision decision = PaymentDecision.Cancelled;
+        using var dialog = new Form
+        {
+            Text = "Ücret Tahsilat Onayı",
+            StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MinimizeBox = false,
+            MaximizeBox = false,
+            ShowInTaskbar = false,
+            ClientSize = new Size(640, 205),
+            Font = new Font("Segoe UI", 9.5F)
+        };
+        dialog.Controls.Add(new Label
+        {
+            Text = $"Plaka: {plate}\nÜcret: {fee.ToString("C2", Tr)}\n\n" +
+                   "POS cihazında tahsilat yaptıysanız Evet'i seçin.",
+            Location = new Point(18, 16),
+            Size = new Size(604, 120),
+            Font = new Font("Segoe UI", 10F),
+            TextAlign = ContentAlignment.MiddleLeft
+        });
+
+        var actions = new TableLayoutPanel
+        {
+            Dock = DockStyle.Bottom,
+            Height = 58,
+            ColumnCount = 3,
+            RowCount = 1,
+            Padding = new Padding(14, 8, 14, 0)
+        };
+        actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        actions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 96));
+        actions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 96));
+        actions.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var unpaidExit = new Button { Text = "Ödeme Yapmadı", Size = new Size(180, 36), Margin = new Padding(3), Anchor = AnchorStyles.Left };
+        var paid = new Button { Text = "Evet", Size = new Size(88, 36), Margin = new Padding(3), Dock = DockStyle.Fill };
+        var cancel = new Button { Text = "Hayır", Size = new Size(88, 36), Margin = new Padding(3), Dock = DockStyle.Fill };
+        unpaidExit.Click += (_, _) =>
+        {
+            decision = PaymentDecision.ExitWithoutPayment;
+            dialog.DialogResult = DialogResult.OK;
+            dialog.Close();
+        };
+        paid.Click += (_, _) =>
+        {
+            decision = PaymentDecision.ConfirmedPaid;
+            dialog.DialogResult = DialogResult.OK;
+            dialog.Close();
+        };
+        cancel.Click += (_, _) =>
+        {
+            decision = PaymentDecision.Cancelled;
+            dialog.DialogResult = DialogResult.Cancel;
+            dialog.Close();
+        };
+        actions.Controls.Add(unpaidExit, 0, 0);
+        actions.Controls.Add(paid, 1, 0);
+        actions.Controls.Add(cancel, 2, 0);
+        dialog.Controls.Add(actions);
+        dialog.CancelButton = cancel;
+        dialog.Shown += (_, _) => cancel.Focus();
+        dialog.ShowDialog(this);
+        return decision;
+    }
+
+    private string? PromptForUnpaidExitNote(string plate)
+    {
+        using var dialog = new Form
+        {
+            Text = $"Ödemesiz Çıkış Vukuatı — {plate}",
+            StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MinimizeBox = false,
+            MaximizeBox = false,
+            ShowInTaskbar = false,
+            ClientSize = new Size(680, 260),
+            Font = new Font("Segoe UI", 9.5F)
+        };
+        dialog.Controls.Add(new Label
+        {
+            Text = $"{plate} plakalı aracın ödeme almadan çıkış sebebini yazın:",
+            Location = new Point(16, 14),
+            Size = new Size(648, 28),
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+            Font = new Font("Segoe UI", 10F, FontStyle.Bold)
+        });
+        var noteText = new TextBox
+        {
+            Location = new Point(16, 50),
+            Size = new Size(648, 145),
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+            Multiline = true,
+            MaxLength = 500,
+            ScrollBars = ScrollBars.Vertical,
+            PlaceholderText = "Örn. Ücret ödemeden ayrıldı"
+        };
+        dialog.Controls.Add(noteText);
+
+        var saveButton = new Button
+        {
+            Text = "Çıkışı Kaydet",
+            Location = new Point(472, 210),
+            Size = new Size(100, 34),
+            Anchor = AnchorStyles.Bottom | AnchorStyles.Right
+        };
+        var cancelButton = new Button
+        {
+            Text = "Vazgeç",
+            Location = new Point(580, 210),
+            Size = new Size(84, 34),
+            Anchor = AnchorStyles.Bottom | AnchorStyles.Right
+        };
+        saveButton.Click += (_, _) =>
+        {
+            if (string.IsNullOrWhiteSpace(noteText.Text))
+            {
+                MessageBox.Show(dialog, "Çıkış kaydı için vukuat notu yazın.", "Vukuat Notu",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                noteText.Focus();
+                return;
+            }
+
+            dialog.DialogResult = DialogResult.OK;
+            dialog.Close();
+        };
+        cancelButton.Click += (_, _) =>
+        {
+            dialog.DialogResult = DialogResult.Cancel;
+            dialog.Close();
+        };
+        dialog.Controls.Add(saveButton);
+        dialog.Controls.Add(cancelButton);
+        dialog.AcceptButton = saveButton;
+        dialog.CancelButton = cancelButton;
+        dialog.Shown += (_, _) => noteText.Focus();
+
+        return dialog.ShowDialog(this) == DialogResult.OK ? noteText.Text.Trim() : null;
     }
 
     private static string NormalizePlate(string input)
@@ -715,6 +1046,19 @@ WHERE rowid=$rowId AND ExitTime IS NULL;";
         upper = Regex.Replace(upper, @"\s+", " ");
         var match = Regex.Match(upper, @"^(\d{2})\s*([A-Z]{1,3})\s*(\d{2,4})$");
         return match.Success ? $"{match.Groups[1].Value} {match.Groups[2].Value} {match.Groups[3].Value}" : upper;
+    }
+
+    private static string? GetExemptVehicleReason(SqliteConnection connection, string plate)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = @"
+SELECT Reason
+FROM ExemptVehicles
+WHERE REPLACE(REPLACE(UPPER(TRIM(Plate)), ' ', ''), '-', '') =
+      REPLACE(REPLACE(UPPER(TRIM($plate)), ' ', ''), '-', '')
+LIMIT 1;";
+        command.Parameters.AddWithValue("$plate", plate);
+        return command.ExecuteScalar()?.ToString();
     }
 
     private static bool IsValidTurkishPlate(string plate) =>
@@ -743,6 +1087,17 @@ WHERE rowid=$rowId AND ExitTime IS NULL;";
     {
         return decimal.TryParse(GetSetting(connection, key), NumberStyles.Number, CultureInfo.InvariantCulture, out decimal value)
             ? value : fallback;
+    }
+
+    private static TimeSpan ReadParkingClosingReminderTime(SqliteConnection connection)
+    {
+        return TimeSpan.TryParseExact(
+                GetSetting(connection, ParkingClosingReminderTimeSetting),
+                @"hh\:mm",
+                CultureInfo.InvariantCulture,
+                out TimeSpan value) && value >= TimeSpan.Zero && value < TimeSpan.FromDays(1)
+            ? value
+            : DefaultParkingClosingReminderTime;
     }
 
     private static List<TariffTier> ReadTariffTiers(SqliteConnection connection)
@@ -841,13 +1196,12 @@ WHERE rowid=$rowId AND ExitTime IS NULL;";
         data.Columns.Add("Sıra", typeof(int));
         data.Columns.Add("Plate", typeof(string));
         data.Columns.Add("Vukuat", typeof(string));
-        data.Columns.Add("Giriş Saati", typeof(string));
+        data.Columns.Add("Giriş Tarihi", typeof(string));
         data.Columns.Add("İçeride Kalma Süresi", typeof(string));
         data.Columns.Add("Ücret", typeof(string));
         data.Columns.Add("Durum", typeof(string));
 
-        var rows = new List<(string Plate, DateTime Entry, int Free, decimal Fee, int IncidentCount)>();
-        string today = DateTime.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var rows = new List<(string Plate, DateTime Entry, bool HasEntryTime, decimal Fee, int IncidentCount, bool IsExempt)>();
         using (var connection = OpenDatabase())
         using (var command = connection.CreateCommand())
         {
@@ -855,37 +1209,47 @@ WHERE rowid=$rowId AND ExitTime IS NULL;";
 SELECT v.Plate,v.EntryTime,v.TariffFreeMinutes,v.TariffFlatFee,v.TariffJson,
        (SELECT COUNT(*) FROM PlateNotes n
         WHERE REPLACE(REPLACE(UPPER(TRIM(n.Plate)), ' ', ''), '-', '') =
-              REPLACE(REPLACE(UPPER(TRIM(v.Plate)), ' ', ''), '-', '')) AS IncidentCount
+              REPLACE(REPLACE(UPPER(TRIM(v.Plate)), ' ', ''), '-', '')) AS IncidentCount,
+       EXISTS (
+           SELECT 1 FROM ExemptVehicles e
+           WHERE REPLACE(REPLACE(UPPER(TRIM(e.Plate)), ' ', ''), '-', '') =
+                 REPLACE(REPLACE(UPPER(TRIM(v.Plate)), ' ', ''), '-', '')
+       ) AS IsExempt
 FROM Visits v
-WHERE v.ExitTime IS NULL
-  AND TRIM(COALESCE(v.Plate,''))<>''
-  AND substr(v.EntryTime,1,10)=$today;";
-            command.Parameters.AddWithValue("$today", today);
+WHERE v.ExitTime IS NULL;";
             using var reader = command.ExecuteReader();
             while (reader.Read())
             {
-                if (!DateTime.TryParse(reader.GetString(1), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTime entry))
-                    continue;
+                string rawPlate = reader.IsDBNull(0) ? string.Empty : reader.GetString(0);
+                DateTime entry = DateTime.MinValue;
+                bool hasEntryTime = !reader.IsDBNull(1) &&
+                    DateTime.TryParse(reader.GetString(1), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out entry);
                 string? tariffJson = reader.IsDBNull(4) ? null : reader.GetString(4);
-                decimal fee = CalculateFee(entry, DateTime.Now, tariffJson, reader.GetInt32(2), Convert.ToDecimal(reader.GetDouble(3), CultureInfo.InvariantCulture));
+                bool isExempt = Convert.ToInt32(reader.GetValue(6), CultureInfo.InvariantCulture) != 0;
+                decimal fee = isExempt || !hasEntryTime
+                    ? 0m
+                    : CalculateFee(entry, DateTime.Now, tariffJson, reader.GetInt32(2), Convert.ToDecimal(reader.GetDouble(3), CultureInfo.InvariantCulture));
                 int incidentCount = Convert.ToInt32(reader.GetValue(5), CultureInfo.InvariantCulture);
-                rows.Add((reader.GetString(0), entry, reader.GetInt32(2), fee, incidentCount));
+                rows.Add((string.IsNullOrWhiteSpace(rawPlate) ? "(Plaka Yok)" : rawPlate, entry, hasEntryTime, fee, incidentCount, isExempt));
             }
         }
 
         var sorted = rows
             .OrderByDescending(x => x.Fee > 0)
+            .ThenByDescending(x => x.HasEntryTime)
             .ThenBy(x => x.Entry)
             .ToList();
 
         int index = 1;
         foreach (var row in sorted)
         {
-            TimeSpan duration = DateTime.Now - row.Entry;
+            TimeSpan duration = row.HasEntryTime ? DateTime.Now - row.Entry : TimeSpan.Zero;
             bool due = row.Fee > 0;
             data.Rows.Add(index++, row.Plate, row.IncidentCount > 0 ? row.IncidentCount.ToString("N0", Tr) : "—",
-                row.Entry.ToString("HH:mm"), FormatDuration(duration),
-                row.Fee.ToString("C2", Tr), due ? "Ödeme Bekliyor" : "Ücretsiz");
+                row.HasEntryTime ? row.Entry.ToString("dd.MM.yyyy HH:mm", Tr) : "Tarih Hatalı",
+                row.HasEntryTime ? FormatDuration(duration) : "—",
+                row.HasEntryTime ? row.Fee.ToString("C2", Tr) : "—",
+                row.IsExempt ? "Ödemeden Muaf" : !row.HasEntryTime ? "Kontrol Gerekli" : due ? "Ödeme Bekliyor" : "Ücretsiz");
         }
 
         // Sütunları veri kaynağından otomatik üretmek yerine açıkça tanımla.
@@ -901,7 +1265,7 @@ WHERE v.ExitTime IS NULL
             var incidentCountColumn = CreateBoundTextColumn("IncidentCount", "Vukuat", "Vukuat", 48);
             incidentCountColumn.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
             _insideGrid.Columns.Add(incidentCountColumn);
-            _insideGrid.Columns.Add(CreateBoundTextColumn("EntryTime", "Giriş Saati", "Giriş Saati", 70));
+            _insideGrid.Columns.Add(CreateBoundTextColumn("EntryTime", "Giriş Tarihi", "Giriş Tarihi", 130));
             _insideGrid.Columns.Add(CreateBoundTextColumn("Duration", "İçeride Kalma Süresi", "İçeride Kalma Süresi", 115));
             _insideGrid.Columns.Add(CreateBoundTextColumn("Fee", "Ücret", "Ücret", 85));
             _insideGrid.Columns.Add(CreateBoundTextColumn("Status", "Durum", "Durum", 112));
@@ -957,10 +1321,19 @@ WHERE v.ExitTime IS NULL
 
         if (_insideGrid.Columns[e.ColumnIndex].Name == "Status" && e.Value is not null)
         {
-            bool due = e.Value.ToString()?.Contains("Ödeme", StringComparison.OrdinalIgnoreCase) == true;
-            cellStyle.ForeColor = due ? _red : _green;
+            string status = e.Value.ToString() ?? string.Empty;
+            bool exempt = string.Equals(status, "Ödemeden Muaf", StringComparison.OrdinalIgnoreCase);
+            bool due = string.Equals(status, "Ödeme Bekliyor", StringComparison.OrdinalIgnoreCase);
+            bool needsReview = string.Equals(status, "Kontrol Gerekli", StringComparison.OrdinalIgnoreCase);
+            cellStyle.ForeColor = exempt
+                ? Color.FromArgb(145, 103, 0)
+                : due ? _red : needsReview ? Color.FromArgb(168, 88, 0) : _green;
             cellStyle.Font = new Font("Segoe UI", 9F, FontStyle.Bold);
-            cellStyle.BackColor = due ? Color.FromArgb(255, 239, 240) : Color.FromArgb(237, 249, 241);
+            cellStyle.BackColor = exempt
+                ? Color.FromArgb(255, 246, 204)
+                : due ? Color.FromArgb(255, 239, 240)
+                : needsReview ? Color.FromArgb(255, 238, 214)
+                : Color.FromArgb(237, 249, 241);
         }
         else if (_insideGrid.Columns[e.ColumnIndex].Name == "IncidentCount" &&
                  int.TryParse(Convert.ToString(e.Value, CultureInfo.InvariantCulture), out int incidentCount) && incidentCount > 0)
@@ -1014,10 +1387,21 @@ WHERE v.ExitTime IS NULL
 
         using (var command = connection.CreateCommand())
         {
-            command.CommandText = "SELECT EntryTime,TariffFreeMinutes,TariffFlatFee,TariffJson FROM Visits WHERE ExitTime IS NULL;";
+            command.CommandText = @"
+SELECT v.EntryTime,v.TariffFreeMinutes,v.TariffFlatFee,v.TariffJson,
+       EXISTS (
+           SELECT 1 FROM ExemptVehicles e
+           WHERE REPLACE(REPLACE(UPPER(TRIM(e.Plate)), ' ', ''), '-', '') =
+                 REPLACE(REPLACE(UPPER(TRIM(v.Plate)), ' ', ''), '-', '')
+       ) AS IsExempt
+FROM Visits v
+WHERE v.ExitTime IS NULL;";
             using var reader = command.ExecuteReader();
             while (reader.Read())
             {
+                if (Convert.ToInt32(reader.GetValue(4), CultureInfo.InvariantCulture) != 0)
+                    continue;
+
                 if (!DateTime.TryParse(reader.GetString(0), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTime entry))
                     continue;
                 decimal fee = CalculateFee(entry, DateTime.Now, reader.IsDBNull(3) ? null : reader.GetString(3),
@@ -1148,25 +1532,40 @@ WHERE v.ExitTime IS NULL
         }
 
         using var connection = OpenDatabase();
-        using var command = connection.CreateCommand();
-        command.CommandText = @"
+        string plate = _exitPlateCombo.SelectedItem.ToString() ?? string.Empty;
+        DateTime entry;
+        int freeMinutes;
+        decimal flatFee;
+        string? tariffJson;
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = @"
 SELECT EntryTime,TariffFreeMinutes,TariffFlatFee,TariffJson
 FROM Visits WHERE Plate=$plate AND ExitTime IS NULL ORDER BY rowid DESC LIMIT 1;";
-        command.Parameters.AddWithValue("$plate", _exitPlateCombo.SelectedItem.ToString());
-        using var reader = command.ExecuteReader();
-        if (!reader.Read())
-        {
-            _selectedDurationLabel.Text = "Süre: -";
-            _selectedFeeLabel.Text = "Ücret: -";
-            return;
+            command.Parameters.AddWithValue("$plate", plate);
+            using var reader = command.ExecuteReader();
+            if (!reader.Read())
+            {
+                _selectedDurationLabel.Text = "Süre: -";
+                _selectedFeeLabel.Text = "Ücret: -";
+                return;
+            }
+            if (!DateTime.TryParse(reader.GetString(0), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out entry))
+                return;
+            freeMinutes = reader.GetInt32(1);
+            flatFee = Convert.ToDecimal(reader.GetDouble(2), CultureInfo.InvariantCulture);
+            tariffJson = reader.IsDBNull(3) ? null : reader.GetString(3);
         }
-        if (!DateTime.TryParse(reader.GetString(0), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTime entry))
-            return;
+
         TimeSpan duration = DateTime.Now - entry;
-        decimal fee = CalculateFee(entry, DateTime.Now, reader.IsDBNull(3) ? null : reader.GetString(3),
-            reader.GetInt32(1), Convert.ToDecimal(reader.GetDouble(2), CultureInfo.InvariantCulture));
+        string? exemptionReason = GetExemptVehicleReason(connection, plate);
+        decimal fee = string.IsNullOrWhiteSpace(exemptionReason)
+            ? CalculateFee(entry, DateTime.Now, tariffJson, freeMinutes, flatFee)
+            : 0m;
         _selectedDurationLabel.Text = "Süre: " + FormatDuration(duration);
-        _selectedFeeLabel.Text = "Ücret: " + fee.ToString("C2", Tr);
+        _selectedFeeLabel.Text = string.IsNullOrWhiteSpace(exemptionReason)
+            ? "Ücret: " + fee.ToString("C2", Tr)
+            : "Ücret: Ödemeden Muaf";
     }
 
     private static string FormatDuration(TimeSpan duration)
@@ -1300,6 +1699,149 @@ FROM Visits WHERE Plate=$plate AND ExitTime IS NULL ORDER BY rowid DESC LIMIT 1;
         {
             e.Value = fee;
             e.ParsingApplied = true;
+        }
+    }
+
+    private void SaveParkingClosingReminderSettings(DateTimePicker reminderTimePicker)
+    {
+        try
+        {
+            string reminderTime = reminderTimePicker.Value.ToString("HH:mm", CultureInfo.InvariantCulture);
+            using var connection = OpenDatabase();
+            using var transaction = connection.BeginTransaction();
+            SaveSetting(connection, transaction, ParkingClosingReminderTimeSetting, reminderTime);
+            WriteAudit(connection, transaction, "Kapanış Uyarı Saati Güncellendi", reminderTime);
+            transaction.Commit();
+
+            _lastParkingClosingReminderCheck = DateTime.MinValue;
+            MessageBox.Show($"Kapanış uyarı saati {reminderTime} olarak kaydedildi.",
+                "Bildirim Ayarları", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("Kapanış uyarı saati kaydedilemedi:\n" + ex.Message,
+                "Bildirim Ayarları", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private void LoadExemptVehicles(DataGridView grid)
+    {
+        var table = new DataTable();
+        table.Columns.Add("Plaka", typeof(string));
+        table.Columns.Add("Muafiyet Sebebi", typeof(string));
+
+        using (var connection = OpenDatabase())
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = "SELECT Plate,Reason FROM ExemptVehicles ORDER BY Plate;";
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+                table.Rows.Add(reader.GetString(0), reader.GetString(1));
+        }
+
+        BindTextTable(grid, table);
+    }
+
+    private void SaveExemptVehicle(TextBox plateTextBox, TextBox reasonTextBox, DataGridView grid)
+    {
+        string plate = NormalizePlate(plateTextBox.Text);
+        if (!IsValidTurkishPlate(plate))
+        {
+            MessageBox.Show("Geçerli bir plaka girin. Örnek: 03 ABC 123", "Muaf Araç",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            plateTextBox.Focus();
+            return;
+        }
+
+        string reason = reasonTextBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(reason))
+        {
+            MessageBox.Show("Ödemeden muaf olma sebebini yazın.", "Muaf Araç",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            reasonTextBox.Focus();
+            return;
+        }
+
+        try
+        {
+            using var connection = OpenDatabase();
+            using var transaction = connection.BeginTransaction();
+            using (var command = connection.CreateCommand())
+            {
+                command.Transaction = transaction;
+                command.CommandText = @"
+INSERT INTO ExemptVehicles(Plate,Reason,CreatedAt)
+VALUES($plate,$reason,$created)
+ON CONFLICT(Plate) DO UPDATE SET Reason=excluded.Reason;";
+                command.Parameters.AddWithValue("$plate", plate);
+                command.Parameters.AddWithValue("$reason", reason);
+                command.Parameters.AddWithValue("$created", DateTime.Now.ToString("O", CultureInfo.InvariantCulture));
+                command.ExecuteNonQuery();
+            }
+            using (var known = connection.CreateCommand())
+            {
+                known.Transaction = transaction;
+                known.CommandText = "INSERT OR IGNORE INTO KnownPlates(Plate) VALUES($plate);";
+                known.Parameters.AddWithValue("$plate", plate);
+                known.ExecuteNonQuery();
+            }
+            WriteAudit(connection, transaction, "Muaf Araç Kaydedildi", $"{plate} | {reason}");
+            transaction.Commit();
+
+            LoadExemptVehicles(grid);
+            plateTextBox.Clear();
+            reasonTextBox.Clear();
+            RefreshDashboard();
+            MessageBox.Show($"{plate} plakalı araç muaf araç listesine kaydedildi.", "Muaf Araç",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("Muaf araç kaydedilemedi:\n" + ex.Message, "Muaf Araç Hatası",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private void DeleteExemptVehicle(DataGridView grid, TextBox plateTextBox, TextBox reasonTextBox)
+    {
+        if (grid.CurrentRow == null || grid.CurrentRow.IsNewRow)
+        {
+            MessageBox.Show("Silinecek muaf araç kaydını seçin.", "Muaf Araç",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        string plate = grid.CurrentRow.Cells["Plaka"].Value?.ToString() ?? string.Empty;
+        if (MessageBox.Show(
+                $"{plate} plakalı aracın muafiyeti kaldırılacak. Araç içerideyse bundan sonra ücretlendirmeye tabi olur. Devam edilsin mi?",
+                "Muafiyeti Kaldır", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+        {
+            return;
+        }
+
+        try
+        {
+            using var connection = OpenDatabase();
+            using var transaction = connection.BeginTransaction();
+            using (var command = connection.CreateCommand())
+            {
+                command.Transaction = transaction;
+                command.CommandText = "DELETE FROM ExemptVehicles WHERE Plate=$plate COLLATE NOCASE;";
+                command.Parameters.AddWithValue("$plate", plate);
+                command.ExecuteNonQuery();
+            }
+            WriteAudit(connection, transaction, "Muaf Araç Silindi", plate);
+            transaction.Commit();
+
+            plateTextBox.Clear();
+            reasonTextBox.Clear();
+            LoadExemptVehicles(grid);
+            RefreshDashboard();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("Muaf araç silinemedi:\n" + ex.Message, "Muaf Araç Hatası",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 

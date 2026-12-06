@@ -1022,7 +1022,7 @@ public partial class Form1
         MinimumSize = new Size(1050, 680);
         Name = "Form1";
         StartPosition = FormStartPosition.CenterScreen;
-        Text = "Otopark Takip Sistemi v2.2.1";
+        Text = "Otopark Takip Sistemi v2.2.3";
         _shell.ResumeLayout(false);
         _headerLayout.ResumeLayout(false);
         _brandLayout.ResumeLayout(false);

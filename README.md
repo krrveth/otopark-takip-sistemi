@@ -1,10 +1,8 @@
 # Otopark Takip Sistemi
 
-**Sürüm: 2.2.1**
+**Sürüm: 2.2.3**
 
 Windows için genel amaçlı bir masaüstü araç ve otopark takip uygulaması. Araç giriş ve çıkışlarını, tarifeleri, tahsilatları ve ziyaret geçmişini SQLite veritabanında tutar.
-
-<img width="747" height="463" alt="Ekran görüntüsü 2026-12-01 214937" src="https://github.com/user-attachments/assets/2f891d44-00e1-4342-8139-515a2ffca2a3" />
 
 Made by [krrveth](https://github.com/krrveth).
 
@@ -14,15 +12,19 @@ Made by [krrveth](https://github.com/krrveth).
 
 - Güncel göstergeler: içerideki araç, ödeme zamanı gelen araç, günlük tahsilat, ödeme alınan araç ve bugünkü araç ziyareti.
 - Aktif araç tablosunda plaka, giriş saati, içeride kalma süresi, hesaplanan ücret ve ödeme durumu görünür. Ücret bekleyen araçlar listenin üstünde gösterilir.
-- İçerideki Araçlar tablosundaki **Vukuat** sütunu plakaya ait not sayısını gösterir. Satıra sağ tıklayıp **Vukuat Ekle** ile yeni bir not kaydedebilirsiniz.
-- Ana araç tablosu bugün giriş yapan ve hâlâ açık olan tüm araçları listeler; sayı 30 ile sınırlı değildir ve satır yüksekliği sabittir. Seçili satır mavi çerçeveyle belirtilir.
+- + İçerideki Araçlar tablosundaki **Vukuat** sütunu plakaya ait not sayısını gösterir. Satıra sağ tıklayıp **Vukuat Ekle** ile yeni bir not kaydedebilirsiniz.
+- + Araç satırına sağ tıklayarak vukuatları veya muafiyet kaydı varsa muafiyet sebebini sorgulayabilirsiniz.
+- Ana araç tablosu, giriş gününden bağımsız olarak çıkışı yapılmamış tüm araçları gösterir. Giriş tarihi ve saati görüntülenir; araç sayısı 30 ile sınırlı değildir ve satır yüksekliği sabittir. Seçili satır mavi çerçeveyle belirtilir.
 - Araç listesi ve göstergeler beş saniyede bir yenilenir. Plaka arama alanı listeyi filtreler; yenileme sırasında seçili satır ve yazı imleci korunur. Üst bölümde tarih ve saat `HH:mm` biçiminde gösterilir.
 - Araç girişinde daha önce kaydedilmiş plakalar için öneriler sunulur. Plaka `03 ABC 123` biçiminde doğrulanır, aynı plaka zaten içerideyse ikinci bir açık kayıt oluşturulmaz.
 - Araç girişi düğmesi veya plaka alanında **Enter** ile giriş kaydedilebilir.
 - Aktif araç seçildiğinde çıkış/ödeme alanında aynı plaka gösterilir. Listede sağ tıklayıp **Çıkışı Yap** seçeneği de kullanılabilir.
 - Çıkışta süre ve ücret hesaplanır. Ücret varsa harici POS cihazından tahsilat yapıldığını onaylayan pencere açılır; ücretsiz çıkışta tahsilat onayı istenmez. Uygulama POS cihazına doğrudan bağlanmaz.
+- + Ücret beklenen araç çıkarken **Ödeme Yapmadı** seçeneği kullanılabilir. Çıkış sebebi vukuat notu olarak kaydedilir; tahsil edilmeyen ücret ziyaret geçmişinde korunur.
 - Bir ziyaret başladığında o anki tarife kayda alınır. Sonradan tarife ayarlarının değiştirilmesi açık ziyaretlerin ücret hesabını değiştirmez.
-- Saat 23:00'ten sonra açık araç kaydı varsa, o gün için bir kez gece yarısı uyarısı gösterilir. Ana “İçerideki Araçlar” tablosu bugünün girişlerini gösterir; tarih değişince önceki günün satırları bu günlük tablodan kalkar, ancak ziyaret kayıtları ve geçmiş silinmez. Çıkış seçicisinde açık kayıtlar seçilebilir.
+- + Kapanış uyarısının saati **Ayarlar > Bildirimler** bölümünden ayarlanabilir; varsayılan saat **23:00**'tür.
+- + **Ayarlar > Muaf Araçlar** bölümünden plaka ve muafiyet sebebi kaydedilebilir. Kayıtlı muaf araçların ücreti alınmaz; aktif araç listesinde durum sarı renkle **Ödemeden Muaf** olarak gösterilir.
+- Ayarlanan saatten sonra açık araç kaydı varsa, o gün için bir kez kapanış uyarısı gösterilir. Önceki günlerden kalan açık kayıtlar ana tabloda görünmeye devam eder ve çıkış seçicisinde seçilebilir; ziyaret geçmişi korunur.
 
 ### Raporlar
 
@@ -33,16 +35,16 @@ Raporlar ekranındaki alt sekmeler:
 - **Aylık:** seçilen ayın günlerine göre grafikler.
 - **Yıllık:** seçilen takvim yılının aylarına göre grafikler.
 - Analitik sekmelerinde dönem toplamı araç girişi ve tahsilat özet kartlarında gösterilir. Tahsilatlar ödemenin alındığı tarihe göre raporlanır.
-- **İşlem Listesi:** başlangıç/bitiş tarih aralığı, tüm işlemler, günlük tahsilat, haftalık veya aylık görünüm. Tabloda plaka, giriş ve çıkış tarihi/saati, ücret, durum ve uygun raporlarda tahsilat tarihi bulunur. Son çıkışı yapılan araç üstte olacak şekilde sıralanır.
+- **İşlem Listesi:** başlangıç/bitiş tarih aralığında araç giriş ve çıkışlarını ayrı hareketler olarak gösterir. Plaka alanı boş bırakılarak tüm plakalar, plaka yazılarak istenen plakaya ait hareketler filtrelenebilir. Aynı günün dökümü için iki tarihi aynı seçin. En yeni hareket üstte görünür ve liste satır sayısıyla sınırlandırılmaz. Günlük tahsilat, haftalık ve aylık görünümler de kullanılabilir.
 - İşlem Listesi, Türkçe Excel uyumlu ayraç ve UTF-8 kodlamasıyla CSV olarak dışa aktarılabilir.
 
 ### Plaka Geçmişi
 
 - Plaka boşluk ve tire farklılıkları dikkate alınarak aranır; arama düğmesi veya **Enter** kullanılabilir.
 - Ziyaretler son girişten eskiye sıralanır. Giriş/çıkış tarihleri, içeride/çıkış durumu, ücret ve ödeme bilgisi görüntülenir.
-- Her plaka için birden fazla vukuat notu eklenebilir; örneğin ücret ödemeden ayrılma veya kartın okunmaması. Notlar tarih/saat ile kaydedilir ve en yeniden eskiye sıralanır.
-- Not eklemek için plaka geçmişi ekranında plakayı aratın, notu yazıp **Not Ekle** düğmesine basın. Notlar yerel veritabanında saklanır ve veritabanı yedeklerine dahildir.
-- Bir vukuat notunu silmek için listeden seçip **Seçili Notu Sil** düğmesine basın; silme öncesinde onay istenir.
+- + Her plaka için birden fazla vukuat notu eklenebilir; örneğin ücret ödemeden ayrılma veya kartın okunmaması. Notlar tarih/saat ile kaydedilir ve en yeniden eskiye sıralanır.
+- + Not eklemek için plaka geçmişi ekranında plakayı aratın, notu yazıp **Not Ekle** düğmesine basın. Notlar yerel veritabanında saklanır ve veritabanı yedeklerine dahildir.
+- + Bir vukuat notunu silmek için listeden seçip **Seçili Notu Sil** düğmesine basın; silme öncesinde onay istenir.
 
 ### Ayarlar
 
@@ -70,7 +72,8 @@ Raporlar ekranındaki alt sekmeler:
 
 ## Kurulum ve çalıştırma
 
-- Windows ve .NET 8 Windows Desktop Runtime gerekir. Derleme için .NET 8 SDK kullanın.
+- Hazır Windows x64 tek dosyalı EXE kendi .NET çalışma zamanını içerir; ayrıca .NET Desktop Runtime kurulması gerekmez.
+- Kaynak koddan çalıştırmak veya derlemek için Windows ve .NET 8 SDK gerekir.
 - Visual Studio'da `Aractakip.csproj` dosyasını açıp çalıştırabilirsiniz.
 - Komut satırından proje klasöründe:
 
